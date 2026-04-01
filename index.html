@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>精緻五子棋 - Gomoku (AI 對戰版)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background-color: #f3f4f6;
+            touch-action: manipulation;
+        }
+        .board-container {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3), 0 8px 10px -6px rgba(0, 0, 0, 0.3);
+        }
+        canvas {
+            cursor: crosshair;
+            max-width: 100%;
+            height: auto;
+        }
+        .status-card {
+            transition: all 0.3s ease;
+        }
+        .active-black {
+            border-left: 8px solid #000;
+            background-color: #e5e7eb;
+        }
+        .active-white {
+            border-right: 8px solid #fff;
+            background-color: #f9fafb;
+        }
+        .tenpai-blink {
+            animation: blink 1s infinite;
+        }
+        @keyframes blink {
+            0% { opacity: 1; }
+            50% { opacity: 0.3; }
+            100% { opacity: 1; }
+        }
+        .thinking-pulse {
+            animation: pulse 1.5s infinite;
+        }
+        @keyframes pulse {
+            0% { opacity: 0.6; transform: scale(1); }
+            50% { opacity: 1; transform: scale(1.05); }
+            100% { opacity: 0.6; transform: scale(1); }
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div class="max-w-2xl w-full flex flex-col items-center gap-6">
+        <div class="flex justify-between items-center w-full">
+            <div class="flex flex-col">
+                <h1 class="text-4xl font-bold text-gray-800">精緻五子棋</h1>
+                <div class="flex items-center gap-2 mt-2">
+                    <span class="text-sm font-medium text-gray-500">對戰模式：</span>
+                    <select id="gameMode" class="text-sm border-none bg-white rounded-md px-2 py-1 shadow-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                        <option value="pvp">真人對抗 (PvP)</option>
+                        <option value="pve" selected>挑戰電腦 (PvE)</option>
+                    </select>
+                </div>
+            </div>
+            <div class="flex flex-col items-end gap-2">
+                <div class="flex items-center gap-2 bg-white px-3 py-1 rounded-full shadow-sm">
+                    <span class="text-sm text-gray-600 font-medium">音效</span>
+                    <button id="soundToggle" class="w-10 h-6 bg-blue-500 rounded-full relative transition-colors">
+                        <div id="soundKnob" class="absolute w-4 h-4 bg-white rounded-full top-1 left-1 transition-transform translate-x-4"></div>
+                    </button>
+                </div>
+                <div id="aiStatus" class="hidden text-xs font-bold text-blue-600 thinking-pulse">電腦正在思考中...</div>
+            </div>
+        </div>
+        
+        <!-- 狀態欄 -->
+        <div id="status" class="w-full grid grid-cols-2 gap-4">
+            <div id="player-black" class="status-card bg-white p-4 rounded-lg shadow flex items-center justify-between active-black">
+                <div class="flex items-center gap-3">
+                    <div class="w-6 h-6 bg-black rounded-full shadow"></div>
+                    <span class="font-bold">黑棋 (玩家)</span>
+                </div>
+                <span id="tenpai-black" class="text-xs font-bold text-red-500 hidden tenpai-blink">聽牌中！</span>
+            </div>
+            <div id="player-white" class="status-card bg-white p-4 rounded-lg shadow flex items-center justify-between">
+                <span id="tenpai-white" class="text-xs font-bold text-red-500 hidden tenpai-blink">聽牌中！</span>
+                <div class="flex items-center gap-3">
+                    <span id="whiteName" class="font-bold text-gray-400">電腦 (白棋)</span>
+                    <div class="w-6 h-6 bg-white border border-gray-300 rounded-full shadow"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 棋盤區域 -->
+        <div class="board-container bg-[#dcb35c] p-2 rounded-sm relative">
+            <canvas id="gomokuBoard" width="600" height="600"></canvas>
+        </div>
+
+        <!-- 按鈕控制 -->
+        <div class="flex gap-4">
+            <button id="undoBtn" class="px-6 py-2 bg-gray-600 text-white rounded-full hover:bg-gray-700 transition shadow-md">
+                悔棋
+            </button>
+            <button id="resetBtn" class="px-6 py-2 bg-red-500 text-white rounded-full hover:bg-red-600 transition shadow-md">
+                重新開始
+            </button>
+        </div>
+    </div>
+
+    <!-- 勝負彈窗 -->
+    <div id="winModal" class="fixed inset-0 bg-black/60 hidden flex items-center justify-center z-50">
+        <div class="bg-white p-8 rounded-2xl shadow-2xl text-center">
+            <h2 id="winMessage" class="text-3xl font-bold mb-6">黑棋獲勝！</h2>
+            <button onclick="resetGame()" class="px-8 py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition">
+                再玩一局
+            </button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gomokuBoard');
+        const ctx = canvas.getContext('2d');
+        const undoBtn = document.getElementById('undoBtn');
+        const resetBtn = document.getElementById('resetBtn');
+        const soundToggle = document.getElementById('soundToggle');
+        const winModal = document.getElementById('winModal');
+        const winMessage = document.getElementById('winMessage');
+        const pBlack = document.getElementById('player-black');
+        const pWhite = document.getElementById('player-white');
+        const tenpaiBlackLabel = document.getElementById('tenpai-black');
+        const tenpaiWhiteLabel = document.getElementById('tenpai-white');
+        const gameModeSelect = document.getElementById('gameMode');
+        const aiStatusLabel = document.getElementById('aiStatus');
+        const whiteNameLabel = document.getElementById('whiteName');
+
+        const GRID_COUNT = 15;
+        const PADDING = 40;
+        const CELL_SIZE = (canvas.width - PADDING * 2) / (GRID_COUNT - 1);
+        
+        let board = []; 
+        let history = [];
+        let currentPlayer = 1; // 1: 黑, 2: 白
+        let isGameOver = false;
+        let tenpaiPoints = [];
+        let soundEnabled = true;
+        let isAiThinking = false;
+
+        // 音效系統 (Web Audio API)
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        let audioCtx;
+
+        function initAudio() {
+            if (!audioCtx) audioCtx = new AudioCtx();
+        }
+
+        function playSound(type) {
+            if (!soundEnabled) return;
+            initAudio();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            const now = audioCtx.currentTime;
+
+            if (type === 'stone') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(600 + (currentPlayer === 1 ? 0 : 100), now);
+                osc.frequency.exponentialRampToValueAtTime(100, now + 0.1);
+                gain.gain.setValueAtTime(0.3, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.start(now);
+                osc.stop(now + 0.1);
+            } else if (type === 'win') {
+                [440, 554.37, 659.25].forEach((f, i) => {
+                    const o = audioCtx.createOscillator();
+                    const g = audioCtx.createGain();
+                    o.connect(g);
+                    g.connect(audioCtx.destination);
+                    o.frequency.setValueAtTime(f, now + i * 0.1);
+                    g.gain.setValueAtTime(0.1, now + i * 0.1);
+                    g.gain.exponentialRampToValueAtTime(0.01, now + i * 0.1 + 0.5);
+                    o.start(now + i * 0.1);
+                    o.stop(now + i * 0.1 + 0.5);
+                });
+            } else if (type === 'undo') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(200, now);
+                osc.frequency.linearRampToValueAtTime(400, now + 0.05);
+                gain.gain.setValueAtTime(0.1, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.05);
+                osc.start(now);
+                osc.stop(now + 0.05);
+            }
+        }
+
+        soundToggle.addEventListener('click', () => {
+            soundEnabled = !soundEnabled;
+            const knob = document.getElementById('soundKnob');
+            if (soundEnabled) {
+                soundToggle.classList.replace('bg-gray-300', 'bg-blue-500');
+                knob.classList.replace('translate-x-0', 'translate-x-4');
+            } else {
+                soundToggle.classList.replace('bg-blue-500', 'bg-gray-300');
+                knob.classList.replace('translate-x-4', 'translate-x-0');
+            }
+        });
+
+        gameModeSelect.addEventListener('change', () => {
+            whiteNameLabel.innerText = gameModeSelect.value === 'pve' ? '電腦 (白棋)' : '白棋';
+            resetGame();
+        });
+
+        function initBoard() {
+            board = Array(GRID_COUNT).fill().map(() => Array(GRID_COUNT).fill(0));
+            history = [];
+            currentPlayer = 1;
+            isGameOver = false;
+            tenpaiPoints = [];
+            isAiThinking = false;
+            aiStatusLabel.classList.add('hidden');
+            updateStatusUI();
+            drawBoard();
+        }
+
+        function drawBoard() {
+            ctx.fillStyle = '#dcb35c';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.beginPath();
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth = 1;
+            for (let i = 0; i < GRID_COUNT; i++) {
+                ctx.moveTo(PADDING, PADDING + i * CELL_SIZE);
+                ctx.lineTo(canvas.width - PADDING, PADDING + i * CELL_SIZE);
+                ctx.moveTo(PADDING + i * CELL_SIZE, PADDING);
+                ctx.lineTo(PADDING + i * CELL_SIZE, canvas.height - PADDING);
+            }
+            ctx.stroke();
+            const dots = [[3, 3], [3, 11], [11, 3], [11, 11], [7, 7]];
+            dots.forEach(([r, c]) => {
+                ctx.beginPath();
+                ctx.arc(PADDING + c * CELL_SIZE, PADDING + r * CELL_SIZE, 4, 0, Math.PI * 2);
+                ctx.fillStyle = '#333';
+                ctx.fill();
+            });
+            if (!isGameOver) {
+                tenpaiPoints.forEach(pt => drawTenpaiMarker(pt.r, pt.c, currentPlayer));
+            }
+            for (let r = 0; r < GRID_COUNT; r++) {
+                for (let c = 0; c < GRID_COUNT; c++) {
+                    if (board[r][c] !== 0) drawPiece(r, c, board[r][c]);
+                }
+            }
+            if (history.length > 0) {
+                const last = history[history.length - 1];
+                ctx.beginPath();
+                ctx.strokeStyle = 'red';
+                ctx.lineWidth = 2;
+                ctx.rect(PADDING + last.c * CELL_SIZE - 6, PADDING + last.r * CELL_SIZE - 6, 12, 12);
+                ctx.stroke();
+            }
+        }
+
+        function drawPiece(r, c, type) {
+            const x = PADDING + c * CELL_SIZE;
+            const y = PADDING + r * CELL_SIZE;
+            const radius = CELL_SIZE * 0.42;
+            ctx.save();
+            ctx.shadowBlur = 5;
+            ctx.shadowColor = 'rgba(0,0,0,0.4)';
+            ctx.shadowOffsetY = 2;
+            const gradient = ctx.createRadialGradient(x - radius/3, y - radius/3, radius/10, x, y, radius);
+            if (type === 1) {
+                gradient.addColorStop(0, '#666');
+                gradient.addColorStop(1, '#000');
+            } else {
+                gradient.addColorStop(0, '#fff');
+                gradient.addColorStop(1, '#d1d1d1');
+            }
+            ctx.beginPath();
+            ctx.arc(x, y, radius, 0, Math.PI * 2);
+            ctx.fillStyle = gradient;
+            ctx.fill();
+            if (type === 2) {
+                ctx.strokeStyle = '#999';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        function drawTenpaiMarker(r, c, type) {
+            const x = PADDING + c * CELL_SIZE;
+            const y = PADDING + r * CELL_SIZE;
+            const radius = CELL_SIZE * 0.3;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(x, y, radius, 0, Math.PI * 2);
+            ctx.strokeStyle = type === 1 ? 'rgba(0,0,0,0.5)' : 'rgba(255,255,255,0.7)';
+            ctx.setLineDash([5, 3]);
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.fillStyle = type === 1 ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.2)';
+            ctx.fill();
+            ctx.restore();
+        }
+
+        function checkWinAt(r, c, type) {
+            const directions = [
+                [[0, 1], [0, -1]], [[1, 0], [-1, 0]], [[1, 1], [-1, -1]], [[1, -1], [-1, 1]]
+            ];
+            for (let dir of directions) {
+                let count = 1;
+                for (let [dr, dc] of dir) {
+                    let nr = r + dr;
+                    let nc = c + dc;
+                    while (nr >= 0 && nr < GRID_COUNT && nc >= 0 && nc < GRID_COUNT && board[nr][nc] === type) {
+                        count++;
+                        nr += dr;
+                        nc += dc;
+                    }
+                }
+                if (count >= 5) return true;
+            }
+            return false;
+        }
+
+        function findTenpaiPoints(player) {
+            const points = [];
+            for (let r = 0; r < GRID_COUNT; r++) {
+                for (let c = 0; c < GRID_COUNT; c++) {
+                    if (board[r][c] === 0) {
+                        board[r][c] = player;
+                        if (checkWinAt(r, c, player)) points.push({r, c});
+                        board[r][c] = 0;
+                    }
+                }
+            }
+            return points;
+        }
+
+        function updateStatusUI() {
+            if (currentPlayer === 1) {
+                pBlack.classList.add('active-black');
+                pBlack.querySelector('span.font-bold').classList.remove('text-gray-400');
+                pWhite.classList.remove('active-white');
+                pWhite.querySelector('span.font-bold').classList.add('text-gray-400');
+            } else {
+                pWhite.classList.add('active-white');
+                pWhite.querySelector('span.font-bold').classList.remove('text-gray-400');
+                pBlack.classList.remove('active-black');
+                pBlack.querySelector('span.font-bold').classList.add('text-gray-400');
+            }
+            tenpaiPoints = findTenpaiPoints(currentPlayer);
+            if (currentPlayer === 1) {
+                tenpaiBlackLabel.classList.toggle('hidden', tenpaiPoints.length === 0);
+                tenpaiWhiteLabel.classList.add('hidden');
+            } else {
+                tenpaiWhiteLabel.classList.toggle('hidden', tenpaiPoints.length === 0);
+                tenpaiBlackLabel.classList.add('hidden');
+            }
+        }
+
+        // --- AI 邏輯開始 ---
+        function evaluateBoard(player) {
+            const opponent = player === 1 ? 2 : 1;
+            let score = 0;
+
+            const scoreMap = {
+                '5': 100000,   // 連五
+                '4_live': 10000, // 活四
+                '4_dead': 1000,  // 衝四
+                '3_live': 800,   // 活三
+                '3_dead': 100,   // 眠三
+                '2_live': 50,    // 活二
+            };
+
+            const directions = [[0, 1], [1, 0], [1, 1], [1, -1]];
+
+            for (let r = 0; r < GRID_COUNT; r++) {
+                for (let c = 0; c < GRID_COUNT; c++) {
+                    if (board[r][c] === 0) continue;
+                    const type = board[r][c];
+                    
+                    directions.forEach(([dr, dc]) => {
+                        // 只檢查起點，避免重複計算
+                        if (r - dr >= 0 && r - dr < GRID_COUNT && c - dc >= 0 && c - dc < GRID_COUNT && board[r - dr][c - dc] === type) return;
+
+                        let count = 0;
+                        let currR = r, currC = c;
+                        while (currR >= 0 && currR < GRID_COUNT && currC >= 0 && currC < GRID_COUNT && board[currR][currC] === type) {
+                            count++;
+                            currR += dr;
+                            currC += dc;
+                        }
+
+                        if (count < 2) return;
+
+                        // 檢查兩端是否受阻
+                        const headR = r - dr, headC = c - dc;
+                        const tailR = currR, tailC = currC;
+                        const headEmpty = headR >= 0 && headR < GRID_COUNT && headC >= 0 && headC < GRID_COUNT && board[headR][headC] === 0;
+                        const tailEmpty = tailR >= 0 && tailR < GRID_COUNT && tailC >= 0 && tailC < GRID_COUNT && board[tailR][tailC] === 0;
+
+                        let currentScore = 0;
+                        if (count >= 5) currentScore = scoreMap['5'];
+                        else if (count === 4) {
+                            if (headEmpty && tailEmpty) currentScore = scoreMap['4_live'];
+                            else if (headEmpty || tailEmpty) currentScore = scoreMap['4_dead'];
+                        } else if (count === 3) {
+                            if (headEmpty && tailEmpty) currentScore = scoreMap['3_live'];
+                            else if (headEmpty || tailEmpty) currentScore = scoreMap['3_dead'];
+                        } else if (count === 2) {
+                            if (headEmpty && tailEmpty) currentScore = scoreMap['2_live'];
+                        }
+
+                        if (type === player) score += currentScore;
+                        else score -= currentScore * 1.1; // 稍微提高防守優先度
+                    });
+                }
+            }
+            return score;
+        }
+
+        function aiMove() {
+            if (isGameOver) return;
+            isAiThinking = true;
+            aiStatusLabel.classList.remove('hidden');
+
+            setTimeout(() => {
+                let bestScore = -Infinity;
+                let moves = [];
+
+                // 簡單篩選落子點（只在有棋子附近的空位搜尋，加速計算）
+                for (let r = 0; r < GRID_COUNT; r++) {
+                    for (let c = 0; c < GRID_COUNT; c++) {
+                        if (board[r][c] !== 0) continue;
+
+                        let hasNeighbor = false;
+                        for (let dr = -1; dr <= 1 && !hasNeighbor; dr++) {
+                            for (let dc = -1; dc <= 1; dc++) {
+                                let nr = r + dr, nc = c + dc;
+                                if (nr >= 0 && nr < GRID_COUNT && nc >= 0 && nc < GRID_COUNT && board[nr][nc] !== 0) {
+                                    hasNeighbor = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!hasNeighbor && history.length > 0) continue;
+
+                        board[r][c] = 2; // 電腦模擬落子
+                        let score = evaluateBoard(2);
+                        board[r][c] = 0;
+
+                        if (score > bestScore) {
+                            bestScore = score;
+                            moves = [{r, c}];
+                        } else if (score === bestScore) {
+                            moves.push({r, c});
+                        }
+                    }
+                }
+
+                // 從最佳點位隨機選一個
+                const pick = moves[Math.floor(Math.random() * moves.length)];
+                if (pick) {
+                    board[pick.r][pick.c] = 2;
+                    history.push({r: pick.r, c: pick.c, player: 2});
+                    playSound('stone');
+
+                    if (checkWinAt(pick.r, pick.c, 2)) {
+                        drawBoard();
+                        isGameOver = true;
+                        playSound('win');
+                        winMessage.innerText = `電腦 獲勝！`;
+                        winModal.classList.remove('hidden');
+                    } else {
+                        currentPlayer = 1;
+                        updateStatusUI();
+                        drawBoard();
+                    }
+                }
+                isAiThinking = false;
+                aiStatusLabel.classList.add('hidden');
+            }, 600); // 模擬思考時間
+        }
+        // --- AI 邏輯結束 ---
+
+        canvas.addEventListener('click', (e) => {
+            if (isGameOver || isAiThinking) return;
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            const x = (e.clientX - rect.left) * scaleX;
+            const y = (e.clientY - rect.top) * scaleY;
+            const c = Math.round((x - PADDING) / CELL_SIZE);
+            const r = Math.round((y - PADDING) / CELL_SIZE);
+
+            if (r >= 0 && r < GRID_COUNT && c >= 0 && c < GRID_COUNT && board[r][c] === 0) {
+                board[r][c] = currentPlayer;
+                history.push({r, c, player: currentPlayer});
+                playSound('stone');
+
+                if (checkWinAt(r, c, currentPlayer)) {
+                    drawBoard();
+                    isGameOver = true;
+                    playSound('win');
+                    winMessage.innerText = `${currentPlayer === 1 ? '黑棋' : '白棋'} 獲勝！`;
+                    winModal.classList.remove('hidden');
+                } else {
+                    currentPlayer = currentPlayer === 1 ? 2 : 1;
+                    updateStatusUI();
+                    drawBoard();
+
+                    if (gameModeSelect.value === 'pve' && !isGameOver && currentPlayer === 2) {
+                        aiMove();
+                    }
+                }
+            }
+        });
+
+        undoBtn.addEventListener('click', () => {
+            if (isGameOver || isAiThinking) return;
+            // 如果是 AI 模式，一次退兩步（玩家跟電腦的）
+            const steps = gameModeSelect.value === 'pve' ? 2 : 1;
+            for (let i = 0; i < steps; i++) {
+                if (history.length > 0) {
+                    const last = history.pop();
+                    board[last.r][last.c] = 0;
+                    currentPlayer = last.player;
+                }
+            }
+            playSound('undo');
+            updateStatusUI();
+            drawBoard();
+        });
+
+        resetBtn.addEventListener('click', () => {
+            if (confirm('確定要重新開始嗎？')) resetGame();
+        });
+
+        function resetGame() {
+            winModal.classList.add('hidden');
+            initBoard();
+        }
+
+        initBoard();
+    </script>
+</body>
+</html>
